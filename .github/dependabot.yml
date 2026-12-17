@@ -5,3 +5,29 @@ updates:
     directory: '/'
     schedule:
       interval: 'daily'
+
+  # awxkit base image: python base (base-image/Dockerfile)
+  - package-ecosystem: 'docker'
+    directory: '/base-image'
+    schedule:
+      interval: 'weekly'
+    ignore:
+      # awxkit 24.6.1 + argparse patch is only verified on Python 3.13
+      - dependency-name: 'python'
+        versions: ['>=3.14']
+
+  # awxkit base image: pip dependencies (requirements.in -> requirements.txt via pip-compile)
+  - package-ecosystem: 'pip'
+    directory: '/base-image'
+    schedule:
+      interval: 'weekly'
+    ignore:
+      # awxkit.cli imports pkg_resources, removed in setuptools >= 82
+      - dependency-name: 'setuptools'
+        versions: ['>=82']
+
+  # Maintain the actions used in .github/workflows
+  - package-ecosystem: 'github-actions'
+    directory: '/'
+    schedule:
+      interval: 'weekly'

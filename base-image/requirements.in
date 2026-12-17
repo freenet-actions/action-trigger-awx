@@ -1,0 +1,17 @@
+# Direct dependencies for the action-trigger-awx base image.
+# Compile to requirements.txt with hashes:
+#   docker run --rm -v $PWD:/w -w /w python:3.13-slim-trixie sh -c \
+#     "pip install pip-tools && pip-compile --generate-hashes --allow-unsafe --resolver=backtracking requirements.in"
+#
+# NOTE: awxkit 24.6.1 subclasses argparse.ArgumentParser and overrides
+# _parse_known_args with the pre-3.12 (self, args, state) signature. Python
+# 3.12+ passes an extra `intermixed` positional and awx CLI crashes with
+# TypeError. awxkit is unmaintained, so the Dockerfile applies a small
+# forward-compat patch after pip install (see Dockerfile).
+# Python 3.14 is additionally excluded via .github/dependabot.yml until
+# the patch is verified there.
+
+requests
+paho-mqtt
+setuptools<82 # awxkit.cli imports pkg_resources, removed in setuptools>=82
+awxkit==24.6.1
