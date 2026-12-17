@@ -5,7 +5,7 @@ fertig installiert. Das [Dockerfile der Action](../Dockerfile) baut mit
 `FROM ghcr.io/freenet-actions/awxkit_base:latest` darauf auf.
 
 * Basis: `python:3.13-slim-trixie` (Debian Trixie)
-* Image: `ghcr.io/freenet-actions/awxkit_base` (Tags `latest` und `<run_number>`)
+* Image: `ghcr.io/freenet-actions/awxkit_base` (Tags `latest` und `<run_number + 300>`, fortlaufend ab den alten Tags bis 296)
 * Architekturen: `linux/amd64` und `linux/arm64`, nativ gebaut
 * Workflow: [`build-base-image.yml`](../.github/workflows/build-base-image.yml)
 

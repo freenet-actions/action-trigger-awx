@@ -2,7 +2,7 @@ name: Build awxkit base image
 
 # Baut ghcr.io/freenet-actions/awxkit_base aus base-image/ nativ auf amd64-
 # und arm64-Runnern, scannt jede Arch mit Trivy, prueft das awx-CLI, pusht per
-# Digest und merged das Multi-Arch-Manifest (Tags <run_number> und latest).
+# Digest und merged das Multi-Arch-Manifest (Tags <run_number + 300> und latest).
 # Uebernommen aus freenet-group/container-base-images (action-trigger-awx.yml
 # + build-multiarch.yml).
 #
@@ -36,6 +36,8 @@ concurrency:
 env:
   IMAGE_NAME: ghcr.io/freenet-actions/awxkit_base
   CONTEXT_DIR: base-image
+  # Nummern-Tag = run_number + 300, setzt die Zaehlung aus container-base-images (bis 296) fort
+  RUN_NUMBER_OFFSET: 300
   TRIVY_IMAGE: aquasec/trivy:0.77.0
   TRIVY_SEVERITY: CRITICAL
   PUSH: ${{ github.event_name != 'pull_request' && github.ref == 'refs/heads/main' }}
