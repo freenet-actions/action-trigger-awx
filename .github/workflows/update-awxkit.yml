@@ -1,0 +1,133 @@
+name: Update awxkit devel pin
+
+# Prueft woechentlich den neuesten ansible/awx-devel-Commit, der awxkit/
+# aendert. Ist er neuer als der Pin in base-image/Dockerfile, werden Commit und
+# Archiv-Hash aktualisiert, das Image (amd64) gebaut, awx --help/--version
+# geprueft und ein PR geoeffnet bzw. aktualisiert.
+#
+# PRs, die mit GITHUB_TOKEN entstehen, loesen keine weiteren Workflows aus.
+# Deshalb baut und testet dieser Workflow selbst. Den vollen PR-Build
+# (amd64 + arm64, Trivy) startet Schliessen und Wiederoeffnen des PRs.
+
+on:
+  schedule:
+    - cron: '0 5 * * 1' # montags 05:00 UTC
+  workflow_dispatch:
+
+permissions:
+  contents: write
+  pull-requests: write
+
+concurrency:
+  group: update-awxkit
+  cancel-in-progress: false
+
+env:
+  DOCKERFILE: base-image/Dockerfile
+  BRANCH: chore/update-awxkit-devel
+  UPSTREAM: ansible/awx
+
+jobs:
+  update:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - name: Resolve latest awxkit commit on devel
+        id: pin
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          latest=$(gh api "repos/${UPSTREAM}/commits?path=awxkit&sha=devel&per_page=1" --jq '.[0].sha')
+          [[ "$latest" =~ ^[0-9a-f]{40}$ ]] || { echo "::error::Kein gueltiger Commit erhalten: '${latest}'"; exit 1; }
+
+          current=$(sed -nE 's/^ARG AWX_COMMIT=([0-9a-f]{40})$/\1/p' "$DOCKERFILE")
+          [[ -n "$current" ]] || { echo "::error::Keine Zeile 'ARG AWX_COMMIT=<sha>' in ${DOCKERFILE}"; exit 1; }
+
+          echo "current=${current}" >> "$GITHUB_OUTPUT"
+          echo "latest=${latest}"   >> "$GITHUB_OUTPUT"
+          if [[ "$current" == "$latest" ]]; then
+            echo "awxkit-Pin ist aktuell (${current})."
+            echo "changed=false" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+
+          # Nur ueberspringen, wenn Branch UND offener PR schon aktuell sind. Ist
+          # der Branch gepusht, aber der PR nie entstanden, wird er nachgeholt.
+          if git fetch --depth=1 origin "$BRANCH" 2>/dev/null \
+             && grep -qx "ARG AWX_COMMIT=${latest}" <<<"$(git show FETCH_HEAD:"$DOCKERFILE")" \
+             && [[ -n "$(gh pr list --head "$BRANCH" --state open --json number --jq '.[0].number')" ]]; then
+            echo "Branch ${BRANCH} und offener PR enthalten ${latest} bereits, nichts zu tun."
+            echo "changed=false" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+
+          echo "Neuer awxkit-Stand: ${current} -> ${latest}"
+          echo "changed=true" >> "$GITHUB_OUTPUT"
+
+      - name: Pin new commit and archive hash
+        if: steps.pin.outputs.changed == 'true'
+        env:
+          LATEST: ${{ steps.pin.outputs.latest }}
+        run: |
+          set -euo pipefail
+          curl -fsSL -o "$RUNNER_TEMP/awx.tar.gz" "https://github.com/${UPSTREAM}/archive/${LATEST}.tar.gz"
+          sha=$(sha256sum "$RUNNER_TEMP/awx.tar.gz" | cut -d' ' -f1)
+          sed -i -E \
+            -e "s/^ARG AWX_COMMIT=.*/ARG AWX_COMMIT=${LATEST}/" \
+            -e "s/^ARG AWX_ARCHIVE_SHA256=.*/ARG AWX_ARCHIVE_SHA256=${sha}/" \
+            "$DOCKERFILE"
+          git diff -- "$DOCKERFILE"
+
+      - name: Build and smoke test (amd64)
+        if: steps.pin.outputs.changed == 'true'
+        env:
+          LATEST: ${{ steps.pin.outputs.latest }}
+        run: |
+          set -euo pipefail
+          docker build --pull -t awxkit-base:update base-image
+          docker run --rm awxkit-base:update awx --help > /dev/null
+          version=$(docker run --rm awxkit-base:update awx --version)
+          expected="24.6.2.dev0+g${LATEST:0:12}"
+          [[ "$version" == "$expected" ]] || { echo "::error::awx --version liefert '${version}', erwartet '${expected}'"; exit 1; }
+          echo "awx --version: ${version}"
+
+      - name: Push branch and open PR
+        if: steps.pin.outputs.changed == 'true'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          CURRENT: ${{ steps.pin.outputs.current }}
+          LATEST: ${{ steps.pin.outputs.latest }}
+        run: |
+          set -euo pipefail
+          git config user.name  'github-actions[bot]'
+          git config user.email '41898282+github-actions[bot]@users.noreply.github.com'
+          git switch -C "$BRANCH"
+          git commit -am "Bump awxkit to ${UPSTREAM}@${LATEST:0:12} (devel)"
+          git push --force origin "$BRANCH"
+
+          commits=$(gh api "repos/${UPSTREAM}/commits?path=awxkit&sha=${LATEST}&per_page=50" \
+            --jq ".[] | \"- [\(.sha[0:10])](https://github.com/${UPSTREAM}/commit/\(.sha)) \(.commit.message | split(\"\n\")[0])\"" \
+            | sed "/${CURRENT:0:10}/,\$d")
+
+          body=$(cat <<EOF
+          awxkit aus \`${UPSTREAM}\` devel: \`${CURRENT:0:12}\` → \`${LATEST:0:12}\`
+
+          Diff: https://github.com/${UPSTREAM}/compare/${CURRENT}...${LATEST}
+
+          Commits mit Änderungen unter \`awxkit/\` (neueste zuerst, max. 50):
+          ${commits}
+
+          Im Workflow-Lauf ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }} gebaut (amd64), \`awx --help\` und \`awx --version\` ok.
+          Den vollen Build (amd64 + arm64, Trivy) startet Schließen und Wiederöffnen dieses PRs.
+          EOF
+          )
+
+          pr=$(gh pr list --head "$BRANCH" --state open --json number --jq '.[0].number')
+          if [[ -z "$pr" ]]; then
+            gh pr create --base "${{ github.event.repository.default_branch }}" --head "$BRANCH" \
+              --title "Bump awxkit to ${UPSTREAM}@${LATEST:0:12} (devel)" --body "$body"
+          else
+            gh pr edit "$pr" --title "Bump awxkit to ${UPSTREAM}@${LATEST:0:12} (devel)" --body "$body"
+          fi

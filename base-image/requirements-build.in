@@ -1,0 +1,7 @@
+# Build-stage dependencies: setuptools builds the awxkit wheel from the pinned
+# ansible/awx source archive (pip wheel --no-build-isolation). Not part of the
+# final image.
+#
+# Compile like requirements.in, with --output-file=requirements-build.txt.
+
+setuptools

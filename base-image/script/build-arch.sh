@@ -51,8 +51,9 @@ docker run --pull=always --rm \
   --exit-code='1'
 
 # Smoke-Test: ein erfolgreicher Build beweist nicht, dass das CLI startet
-# (pkg_resources/setuptools, argparse-Patch).
+# (Abhaengigkeiten, Python-Kompatibilitaet von awxkit devel).
 docker run --rm "$SCAN_TAG" awx --help > /dev/null
+docker run --rm "$SCAN_TAG" awx --version
 
 if [ "$PUSH" != "true" ]; then
   echo "PUSH=${PUSH}: Build, Scan und Smoke-Test ok, kein Push."
