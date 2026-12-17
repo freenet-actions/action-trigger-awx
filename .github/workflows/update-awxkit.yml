@@ -39,7 +39,9 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: |
           set -euo pipefail
-          latest=$(gh api "repos/${UPSTREAM}/commits?path=awxkit&sha=devel&per_page=1" --jq '.[0].sha')
+          IFS=$'\t' read -r latest latest_date latest_title < <(
+            gh api "repos/${UPSTREAM}/commits?path=awxkit&sha=devel&per_page=1" \
+              --jq '.[0] | [.sha, .commit.committer.date, (.commit.message | split("\n")[0])] | @tsv')
           [[ "$latest" =~ ^[0-9a-f]{40}$ ]] || { echo "::error::Kein gueltiger Commit erhalten: '${latest}'"; exit 1; }
 
           current=$(sed -nE 's/^ARG AWX_COMMIT=([0-9a-f]{40})$/\1/p' "$DOCKERFILE")
@@ -47,9 +49,12 @@ jobs:
 
           echo "current=${current}" >> "$GITHUB_OUTPUT"
           echo "latest=${latest}"   >> "$GITHUB_OUTPUT"
+          echo "latest_date=${latest_date}"   >> "$GITHUB_OUTPUT"
+          echo "latest_title=${latest_title}" >> "$GITHUB_OUTPUT"
           if [[ "$current" == "$latest" ]]; then
             echo "awxkit-Pin ist aktuell (${current})."
-            echo "changed=false" >> "$GITHUB_OUTPUT"
+            echo "changed=false"  >> "$GITHUB_OUTPUT"
+            echo "status=current" >> "$GITHUB_OUTPUT"
             exit 0
           fi
 
@@ -59,12 +64,14 @@ jobs:
              && grep -qx "ARG AWX_COMMIT=${latest}" <<<"$(git show FETCH_HEAD:"$DOCKERFILE")" \
              && [[ -n "$(gh pr list --head "$BRANCH" --state open --json number --jq '.[0].number')" ]]; then
             echo "Branch ${BRANCH} und offener PR enthalten ${latest} bereits, nichts zu tun."
-            echo "changed=false" >> "$GITHUB_OUTPUT"
+            echo "changed=false"  >> "$GITHUB_OUTPUT"
+            echo "status=pending" >> "$GITHUB_OUTPUT"
             exit 0
           fi
 
           echo "Neuer awxkit-Stand: ${current} -> ${latest}"
-          echo "changed=true" >> "$GITHUB_OUTPUT"
+          echo "changed=true"  >> "$GITHUB_OUTPUT"
+          echo "status=update" >> "$GITHUB_OUTPUT"
 
       - name: Pin new commit and archive hash
         if: steps.pin.outputs.changed == 'true'
@@ -81,6 +88,7 @@ jobs:
           git diff -- "$DOCKERFILE"
 
       - name: Build and smoke test (amd64)
+        id: smoke
         if: steps.pin.outputs.changed == 'true'
         env:
           LATEST: ${{ steps.pin.outputs.latest }}
@@ -92,8 +100,10 @@ jobs:
           expected="24.6.2.dev0+g${LATEST:0:12}"
           [[ "$version" == "$expected" ]] || { echo "::error::awx --version liefert '${version}', erwartet '${expected}'"; exit 1; }
           echo "awx --version: ${version}"
+          echo "version=${version}" >> "$GITHUB_OUTPUT"
 
       - name: Push branch and open PR
+        id: pr
         if: steps.pin.outputs.changed == 'true'
         env:
           GH_TOKEN: ${{ github.token }}
@@ -128,6 +138,53 @@ jobs:
           if [[ -z "$pr" ]]; then
             gh pr create --base "${{ github.event.repository.default_branch }}" --head "$BRANCH" \
               --title "Bump awxkit to ${UPSTREAM}@${LATEST:0:12} (devel)" --body "$body"
+            action=erstellt
           else
             gh pr edit "$pr" --title "Bump awxkit to ${UPSTREAM}@${LATEST:0:12} (devel)" --body "$body"
+            action=aktualisiert
           fi
+          echo "url=$(gh pr view "$BRANCH" --json url --jq .url)" >> "$GITHUB_OUTPUT"
+          echo "action=${action}" >> "$GITHUB_OUTPUT"
+
+      - name: Summary
+        if: always()
+        env:
+          GH_TOKEN: ${{ github.token }}
+          JOB_STATUS: ${{ job.status }}
+          STATUS: ${{ steps.pin.outputs.status }}
+          CURRENT: ${{ steps.pin.outputs.current }}
+          LATEST: ${{ steps.pin.outputs.latest }}
+          LATEST_DATE: ${{ steps.pin.outputs.latest_date }}
+          LATEST_TITLE: ${{ steps.pin.outputs.latest_title }}
+          VERSION: ${{ steps.smoke.outputs.version }}
+          PR_URL: ${{ steps.pr.outputs.url }}
+          PR_ACTION: ${{ steps.pr.outputs.action }}
+        run: |
+          set -euo pipefail
+          commit_link() { [[ -n "$1" ]] && echo "[\`${1:0:12}\`](https://github.com/${UPSTREAM}/commit/$1)" || echo "–"; }
+
+          case "${JOB_STATUS}/${STATUS}" in
+            success/current) result="✅ awxkit-Pin ist aktuell, kein PR nötig." ;;
+            success/pending) result="⏳ Neuer Stand liegt bereits im offenen PR: $(gh pr view "$BRANCH" --json url --jq .url 2>/dev/null || echo "$BRANCH")" ;;
+            success/update)  result="🔀 PR ${PR_ACTION}: ${PR_URL}" ;;
+            *)               result="❌ Lauf fehlgeschlagen (${JOB_STATUS}), Details im Log." ;;
+          esac
+
+          {
+            echo "## awxkit-Update (${UPSTREAM} devel)"
+            echo
+            echo "${result}"
+            echo
+            echo "| | Commit | Datum | Titel |"
+            echo "|---|---|---|---|"
+            echo "| Pin im Dockerfile | $(commit_link "${CURRENT}") | | |"
+            echo "| Neuester devel-Commit unter \`awxkit/\` | $(commit_link "${LATEST}") | ${LATEST_DATE:-–} | ${LATEST_TITLE//|/\\|} |"
+            if [[ -n "${VERSION}" ]]; then
+              echo
+              echo "Build (amd64): \`awx --help\` ok, \`awx --version\` = \`${VERSION}\`"
+            fi
+            if [[ "${STATUS}" == "update" && -n "${CURRENT}" && -n "${LATEST}" ]]; then
+              echo
+              echo "Diff: https://github.com/${UPSTREAM}/compare/${CURRENT}...${LATEST}"
+            fi
+          } >> "$GITHUB_STEP_SUMMARY"
