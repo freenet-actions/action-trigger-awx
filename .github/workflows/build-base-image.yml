@@ -6,6 +6,9 @@ name: Build awxkit base image
 # Uebernommen aus freenet-group/container-base-images (action-trigger-awx.yml
 # + build-multiarch.yml).
 #
+# Alte Images werden vorerst NICHT automatisch geloescht (Retention-Job aus
+# dem Quell-Repo bewusst weggelassen, bis ein Lauf hier bestaetigt gut war).
+#
 # Pull Requests bauen, scannen und testen nur; veroeffentlicht wird nur von
 # main (Push, wöchentlicher Rebuild, manueller Start).
 
@@ -32,8 +35,6 @@ concurrency:
 
 env:
   IMAGE_NAME: ghcr.io/freenet-actions/awxkit_base
-  RETENTION_IMAGE_NAME: awxkit_base
-  RETENTION_ACCOUNT: freenet-actions
   CONTEXT_DIR: base-image
   TRIVY_IMAGE: aquasec/trivy:0.77.0
   TRIVY_SEVERITY: CRITICAL
@@ -145,18 +146,3 @@ jobs:
           DIGEST_DIR: ${{ runner.temp }}/digests
         run: bash "$GITHUB_WORKSPACE/$CONTEXT_DIR/script/merge-manifest.sh"
 
-  delete-older-images:
-    name: Delete older ghcr images
-    needs: merge
-    runs-on: ubuntu-24.04
-    permissions:
-      packages: write
-    steps:
-      - name: Delete images
-        uses: snok/container-retention-policy@d3bdcf5ce9b05f685154e4a16c39233b245e3d53 # v3.1.0
-        with:
-          image-names: ${{ env.RETENTION_IMAGE_NAME }}
-          cut-off: 3w
-          account: ${{ env.RETENTION_ACCOUNT }}
-          image-tags: "!latest"
-          token: ${{ github.token }}
