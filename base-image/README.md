@@ -59,7 +59,7 @@ Hashes und das awxkit-Wheel mit `--no-deps`. Die awxkit-Abhängigkeiten
 05:00 UTC (und per `workflow_dispatch`). Gibt es einen neueren devel-Commit
 mit Änderungen unter `awxkit/`, setzt der Workflow Commit und Archiv-Hash neu,
 baut das Image (amd64), prüft `awx --help` und `awx --version` und öffnet einen
-Draft-PR auf dem Branch `chore/update-awxkit-devel` (bzw. aktualisiert ihn).
+PR auf dem Branch `chore/update-awxkit-devel` (bzw. aktualisiert ihn).
 
 Ein mit `GITHUB_TOKEN` geöffneter PR löst keine weiteren Workflows aus. Den
 vollen PR-Build (amd64 + arm64, Trivy) startet Schließen und Wiederöffnen des
