@@ -1,0 +1,148 @@
+name: Build awxkit base image
+
+# Baut ghcr.io/freenet-actions/awxkit_base aus base-image/ nativ auf amd64-
+# und arm64-Runnern, scannt jede Arch mit Trivy, prueft das awx-CLI, pusht per
+# Digest und merged das Multi-Arch-Manifest (Tags <run_number> und latest).
+# Uebernommen aus freenet-group/container-base-images (action-trigger-awx.yml
+# + build-multiarch.yml).
+#
+# Alte Images werden vorerst NICHT automatisch geloescht (Retention-Job aus
+# dem Quell-Repo bewusst weggelassen, bis ein Lauf hier bestaetigt gut war).
+#
+# Pull Requests bauen, scannen und testen nur; veroeffentlicht wird nur von
+# main (Push, wöchentlicher Rebuild, manueller Start).
+
+on:
+  schedule:
+    - cron: '0 4 * * 0' # sonntags 04:00 UTC
+  workflow_dispatch:
+  push:
+    branches: [main]
+    paths:
+      - 'base-image/**'
+      - '.github/workflows/build-base-image.yml'
+  pull_request:
+    paths:
+      - 'base-image/**'
+      - '.github/workflows/build-base-image.yml'
+
+permissions:
+  contents: read
+
+concurrency:
+  group: build-base-image-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+env:
+  IMAGE_NAME: ghcr.io/freenet-actions/awxkit_base
+  CONTEXT_DIR: base-image
+  TRIVY_IMAGE: aquasec/trivy:0.77.0
+  TRIVY_SEVERITY: CRITICAL
+  PUSH: ${{ github.event_name != 'pull_request' && github.ref == 'refs/heads/main' }}
+
+jobs:
+  prepare:
+    name: Prepare (resolve version)
+    runs-on: ubuntu-24.04
+    outputs:
+      version: ${{ steps.prep.outputs.version }}
+      title: ${{ steps.prep.outputs.title }}
+      description: ${{ steps.prep.outputs.description }}
+      build-date: ${{ steps.prep.outputs.build_date }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - id: prep
+        name: Run prepare script
+        run: bash "$GITHUB_WORKSPACE/$CONTEXT_DIR/script/prepare.sh"
+
+  build:
+    name: Build ${{ matrix.arch }}
+    needs: prepare
+    permissions:
+      contents: read
+      packages: write
+    strategy:
+      fail-fast: true
+      matrix:
+        include:
+          - arch: amd64
+            platform: linux/amd64
+            runs-on: ubuntu-24.04
+          - arch: arm64
+            platform: linux/arm64
+            runs-on: ubuntu-24.04-arm
+    runs-on: ${{ matrix.runs-on }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - name: Log in to GHCR
+        if: env.PUSH == 'true'
+        uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4.8.0
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ github.token }}
+
+      - name: Set up Docker Buildx
+        uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
+        with:
+          driver-opts: |
+            env.BUILDKIT_STEP_LOG_MAX_SIZE=10000000
+            env.BUILDKIT_STEP_LOG_MAX_SPEED=10000000
+
+      - name: Build, scan, smoke test, push-by-digest
+        env:
+          VERSION: ${{ needs.prepare.outputs.version }}
+          TITLE: ${{ needs.prepare.outputs.title }}
+          DESCRIPTION: ${{ needs.prepare.outputs.description }}
+          BUILD_DATE: ${{ needs.prepare.outputs.build-date }}
+          PLATFORM: ${{ matrix.platform }}
+          ARCH: ${{ matrix.arch }}
+        run: bash "$GITHUB_WORKSPACE/$CONTEXT_DIR/script/build-arch.sh"
+
+      - name: Upload digest artifact
+        if: env.PUSH == 'true'
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: digest-${{ matrix.arch }}
+          path: ${{ runner.temp }}/digest-${{ matrix.arch }}.txt
+          if-no-files-found: error
+          retention-days: 1
+
+  merge:
+    name: Merge multi-arch manifest
+    needs: [prepare, build]
+    if: github.event_name != 'pull_request' && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: read
+      packages: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - name: Log in to GHCR
+        uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4.8.0
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ github.token }}
+
+      - name: Set up Docker Buildx
+        uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
+
+      - name: Download digest artifacts
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          path: ${{ runner.temp }}/digests
+          pattern: digest-*
+          merge-multiple: false
+
+      - name: Merge manifest
+        env:
+          VERSION: ${{ needs.prepare.outputs.version }}
+          TITLE: ${{ needs.prepare.outputs.title }}
+          DESCRIPTION: ${{ needs.prepare.outputs.description }}
+          BUILD_DATE: ${{ needs.prepare.outputs.build-date }}
+          DIGEST_DIR: ${{ runner.temp }}/digests
+        run: bash "$GITHUB_WORKSPACE/$CONTEXT_DIR/script/merge-manifest.sh"
+
