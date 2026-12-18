@@ -1,3 +1,5 @@
+siehe auch: https://github.com/freenet-group/action-trigger-awx
+
 # AWX resource triggering
 
 This action aims to interact with AWX.
